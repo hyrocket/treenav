@@ -1,6 +1,11 @@
 export interface InlineRenameHandlers {
 	onCommit: (value: string) => void | Promise<void>;
 	onCancel?: () => void;
+	/**
+	 * The field was closed from the keyboard, so focus has nowhere to go: the
+	 * field is gone. Not called on blur, where the user put focus elsewhere.
+	 */
+	returnFocus?: () => void;
 	/** "stem" preselects everything before the last dot, for names with an extension. */
 	selectRange?: "all" | "stem";
 }
@@ -48,14 +53,19 @@ export function startInlineRename(
 	};
 
 	input.addEventListener("keydown", (event) => {
+		// Enter here only finishes the syllable being composed; the one that
+		// means "done" follows it. Acting on both would open the renamed note.
+		if (event.isComposing) return;
 		if (event.key === "Enter") {
 			event.preventDefault();
 			event.stopPropagation();
 			commit();
+			handlers.returnFocus?.();
 		} else if (event.key === "Escape") {
 			event.preventDefault();
 			event.stopPropagation();
 			cancel();
+			handlers.returnFocus?.();
 		}
 	});
 	// Keys must not reach the tree's own shortcut handling while editing.

@@ -1,4 +1,4 @@
-import { Platform, TFolder } from "obsidian";
+import { Platform, Scope, TFolder } from "obsidian";
 import { TreeItem } from "../components/TreeItem";
 import { TreeRenderer } from "../components/TreeRenderer";
 import { OutlineEdge } from "../services/OutlineService";
@@ -12,6 +12,9 @@ import { OutlineEdge } from "../services/OutlineService";
  * and then breaks the view at runtime, so nothing here uses a bare verb.
  */
 export interface TreeKeymapActions {
+	hasFocus(): boolean;
+	/** True while a row's name is being edited in place. */
+	isRenaming(): boolean;
 	openItem(item: TreeItem): void;
 	renameItem(item: TreeItem): void;
 	deleteItem(item: TreeItem): void;
@@ -28,9 +31,12 @@ export interface TreeKeymapActions {
  * Keyboard navigation, kept apart from the view so the key table stays readable
  * and can grow without dragging the rest of the view along with it.
  *
- * The modifier is Cmd on macOS and Ctrl elsewhere. Handled keys are consumed so
- * they never reach Obsidian's global shortcuts (Ctrl+N would otherwise create a
- * note in the wrong place).
+ * The modifier is Cmd on macOS and Ctrl elsewhere.
+ *
+ * Obsidian matches its hotkeys on the window, before a key event gets anywhere
+ * near the tree, so a listener here never sees a key Obsidian has a use for.
+ * Those keys are claimed through a `Scope` instead (see `claimHotkeys`), and
+ * everything else arrives as an ordinary event in `handle`.
  *
  * Shift+arrow moves the item rather than extending the selection: this tree is
  * an outline you can rearrange, and that is the more useful thing to reach for.
@@ -42,18 +48,42 @@ export class TreeKeymap {
 		private readonly actions: TreeKeymapActions,
 	) {}
 
+	/**
+	 * Takes back the keys Obsidian binds by default: F2 edits the open note's
+	 * title and Mod+N creates a note wherever new notes go, neither of which is
+	 * about the selected row.
+	 *
+	 * Only those. A key claimed here also beats whatever the user assigned to it
+	 * in the hotkey settings, so the rest are left to `handle`.
+	 */
+	claimHotkeys(scope: Scope): void {
+		const claim = (modifiers: ("Mod" | "Shift")[], key: string, run: () => void) => {
+			scope.register(modifiers, key, () => {
+				// Focus can leave without the scope being popped, if the focused
+				// element is removed; then the key is Obsidian's after all.
+				if (!this.actions.hasFocus()) return;
+				// Swallowed while renaming, or Obsidian would take the key and
+				// pull focus out of the field.
+				if (!this.actions.isRenaming()) run();
+				return false;
+			});
+		};
+
+		claim([], "F2", () => {
+			const selected = this.renderer.getSelected();
+			if (selected) this.actions.renameItem(selected);
+		});
+		claim(["Mod"], "n", () => this.actions.createNoteIn(this.actions.getTargetFolder()));
+		claim(["Mod", "Shift"], "n", () =>
+			this.actions.createFolderIn(this.actions.getTargetFolder()),
+		);
+	}
+
 	handle(event: KeyboardEvent): void {
 		// While an inline rename is open the input owns every key.
-		if (event.target instanceof HTMLInputElement) return;
+		if (this.actions.isRenaming()) return;
 
 		const mod = Platform.isMacOS ? event.metaKey : event.ctrlKey;
-
-		if (mod && event.key.toLowerCase() === "n") {
-			const folder = this.actions.getTargetFolder();
-			if (event.shiftKey) this.actions.createFolderIn(folder);
-			else this.actions.createNoteIn(folder);
-			return consume(event);
-		}
 
 		if (mod && event.key.toLowerCase() === "a") {
 			this.renderer.selectAll();
@@ -96,10 +126,6 @@ export class TreeKeymap {
 
 			case "Enter":
 				if (selected) this.actions.openItem(selected);
-				return consume(event);
-
-			case "F2":
-				if (selected) this.actions.renameItem(selected);
 				return consume(event);
 
 			case "Backspace":

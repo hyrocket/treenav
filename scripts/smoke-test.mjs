@@ -113,6 +113,28 @@ class TFolder extends TAbstractFile {
 	}
 }
 
+/** Obsidian's scope stack, cut down to what a hotkey needs to be matched. */
+class Scope {
+	constructor(parent) {
+		this.parent = parent;
+		this.keys = [];
+	}
+	register(modifiers, key, func) {
+		this.keys.push({ modifiers: [...modifiers].sort().join("+"), key: key.toLowerCase(), func });
+	}
+	/** `false` once a handler has claimed the key, as Obsidian treats it. */
+	press(modifiers, key) {
+		const wanted = [...modifiers].sort().join("+");
+		for (const entry of this.keys) {
+			if (entry.modifiers !== wanted || entry.key !== key.toLowerCase()) continue;
+			const result = entry.func();
+			if (result !== undefined) return result;
+		}
+		return this.parent?.press(modifiers, key);
+	}
+}
+const scopeStack = [];
+
 class Component {
 	registerEvent() {}
 	registerDomEvent() {}
@@ -404,6 +426,7 @@ const obsidianStub = {
 	Setting,
 	ButtonComponent,
 	Platform: { isMacOS: false },
+	Scope,
 	Keymap: { isModEvent: (event) => !!(event?.ctrlKey || event?.metaKey) },
 	setIcon: (el, icon) => {
 		const svg = document.createElement("span");
@@ -724,6 +747,11 @@ const TAGS = {
 const layoutReady = [];
 
 const app = {
+	scope: new Scope(),
+	keymap: {
+		pushScope: (scope) => scopeStack.push(scope),
+		popScope: (scope) => scopeStack.splice(scopeStack.indexOf(scope), 1),
+	},
 	__viewFactories: new Map(),
 	__hoverSources: new Map(),
 	vault: {
@@ -2217,5 +2245,93 @@ delete app.dragManager;
 view.rebuild();
 
 console.log("drag out: ok");
+
+// --- renaming a note whose name has a dot in it ------------------------------
+
+/** Renames a row the way F2 does; `typed` of `null` confirms the name as it is. */
+async function renameRow(path, typed) {
+	const file = byPath.get(path);
+	view.rebuild();
+	const item = view.renderer.reveal(path);
+	view.renameItem(item);
+	const input = item.titleEl.querySelector("input");
+	if (typed !== null) input.value = typed;
+	input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+	await wait(20);
+	return file.path;
+}
+
+for (const [from, typed, expected] of [
+	["Archive/Welcome.md", "v1.0 plan", "Archive/v1.0 plan.md"],
+	["Archive/v1.0 plan.md", null, "Archive/v1.0 plan.md"],
+	["Archive/v1.0 plan.md", "회의 2026.12.26", "Archive/회의 2026.12.26.md"],
+	["Archive/회의 2026.12.26.md", "Typed.md", "Archive/Typed.md"],
+	["Archive/Typed.md", "Welcome", "Archive/Welcome.md"],
+]) {
+	assert.equal(await renameRow(from, typed), expected, `"${typed ?? "(unchanged)"}" should stay a note`);
+}
+
+console.log("dotted names: ok");
+
+// --- keys Obsidian would otherwise take --------------------------------------
+
+{
+	document.body.appendChild(view.containerEl);
+	view.rebuild();
+	const tree = view.treeEl;
+	const press = (modifiers, key) => (scopeStack.at(-1) ?? app.scope).press(modifiers, key);
+	const field = () => tree.querySelector(".treenav-rename-input");
+	const type = (key, init = {}) =>
+		field().dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+
+	tree.blur();
+	assert.equal(scopeStack.length, 0, "an unfocused tree claims nothing");
+	assert.equal(press([], "F2"), undefined, "so F2 stays Obsidian's");
+
+	tree.focus();
+	assert.equal(scopeStack.length, 1, "focus puts the tree's keys on the stack");
+	assert.equal(press(["Mod"], "p"), undefined, "other hotkeys fall through");
+
+	view.renderer.select(view.renderer.reveal("Archive/Welcome.md"));
+	assert.equal(press([], "F2"), false, "F2 is claimed");
+	assert.equal(field()?.value, "Welcome", "and renames the selected row");
+	assert.equal(scopeStack.length, 1, "the field is still inside the tree");
+
+	const before = byPath.size;
+	assert.equal(press(["Mod"], "n"), false, "Mod+N is swallowed while renaming");
+	await wait(20);
+	assert.equal(byPath.size, before, "without creating anything");
+
+	type("Enter", { isComposing: true });
+	assert.ok(field(), "Enter that ends an IME composition leaves the field open");
+	type("Escape");
+	assert.ok(!field(), "Escape closes it");
+	assert.equal(document.activeElement, tree, "and the tree has the keyboard again");
+
+	for (const [modifiers, expected] of [
+		[["Mod"], "note"],
+		[["Mod", "Shift"], "folder"],
+	]) {
+		view.renderer.select(view.renderer.reveal("Archive"));
+		const known = new Set(byPath.keys());
+		assert.equal(press(modifiers, "n"), false, `${modifiers.join("+")}+N is claimed`);
+		await wait(20);
+		const made = [...byPath.keys()].filter((path) => !known.has(path));
+		assert.equal(made.length, 1, `and makes one ${expected}`);
+		assert.ok(made[0].startsWith("Archive/"), `in the selected folder, not at ${made[0]}`);
+		assert.equal(made[0].endsWith(".md"), expected === "note", `${made[0]} should be a ${expected}`);
+		type("Enter");
+		await wait(20);
+		tree.focus();
+	}
+
+	tree.blur();
+	assert.equal(scopeStack.length, 0, "leaving the tree gives the keys back");
+	tree.focus();
+	await view.onClose();
+	assert.equal(scopeStack.length, 0, "and so does closing it");
+}
+
+console.log("claimed hotkeys: ok");
 
 console.log("\nsmoke test passed");

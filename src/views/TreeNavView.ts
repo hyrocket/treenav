@@ -5,6 +5,7 @@ import {
 	Keymap,
 	Menu,
 	Notice,
+	Scope,
 	TAbstractFile,
 	TFile,
 	TFolder,
@@ -37,6 +38,8 @@ export class TreeNavView
 	private renderer: TreeRenderer | null = null;
 	private keymap: TreeKeymap | null = null;
 	private treeEl: HTMLElement | null = null;
+	/** On Obsidian's scope stack for as long as the tree holds focus. */
+	private keyScope: Scope | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -93,6 +96,11 @@ export class TreeNavView
 			if (event.target === treeEl) this.showRootMenu(event);
 		});
 		treeEl.addEventListener("keydown", (event) => this.handleKeyDown(event));
+		treeEl.addEventListener("focusin", () => this.enterKeyScope());
+		treeEl.addEventListener("focusout", (event) => {
+			// Moving between a row's rename field and the tree is not leaving.
+			if (!treeEl.contains(event.relatedTarget as Node | null)) this.leaveKeyScope();
+		});
 
 		// Dragging a selected row takes the whole selection; dragging anything
 		// else replaces the selection first, so what moves is what is lit up.
@@ -115,6 +123,7 @@ export class TreeNavView
 	async onClose(): Promise<void> {
 		if (this.foldFrame !== null) window.cancelAnimationFrame(this.foldFrame);
 		this.foldFrame = null;
+		this.leaveKeyScope();
 		this.renderer?.destroy();
 		this.renderer = null;
 		this.keymap = null;
@@ -226,6 +235,23 @@ export class TreeNavView
 		this.keymap?.handle(event);
 	}
 
+	/**
+	 * Follows keyboard focus rather than using `View.scope`, which only counts
+	 * while this is the active leaf: clicking a row opens its note and makes that
+	 * the active leaf, with the focus deliberately left here.
+	 */
+	private enterKeyScope(): void {
+		if (this.keyScope || !this.keymap) return;
+		this.keyScope = new Scope(this.app.scope);
+		this.keymap.claimHotkeys(this.keyScope);
+		this.app.keymap.pushScope(this.keyScope);
+	}
+
+	private leaveKeyScope(): void {
+		if (this.keyScope) this.app.keymap.popScope(this.keyScope);
+		this.keyScope = null;
+	}
+
 	// --- TreeKeymapActions -------------------------------------------------
 
 	openItem(item: TreeItem): void {
@@ -274,7 +300,14 @@ export class TreeNavView
 
 	/** True while this view holds keyboard focus; gates the plugin's commands. */
 	hasFocus(): boolean {
-		return !!this.treeEl && this.treeEl.contains(document.activeElement);
+		// The tree's own document: it may live in a pop-out window.
+		const { treeEl } = this;
+		return !!treeEl && treeEl.contains(treeEl.ownerDocument.activeElement);
+	}
+
+	isRenaming(): boolean {
+		const active = this.treeEl?.ownerDocument.activeElement;
+		return this.hasFocus() && !!active?.hasClass("treenav-rename-input");
 	}
 
 	/** Runs `action` on the selected row, if there is one. */
@@ -884,15 +917,21 @@ export class TreeNavView
 				onDone?.(finalPath);
 			},
 			onCancel: () => onDone?.(originalPath),
+			returnFocus: () => this.treeEl?.focus(),
 			selectRange: file instanceof TFile && file.extension !== "md" ? "stem" : "all",
 		});
 	}
 
-	/** Re-attaches the extension that `displayName` hides for markdown notes. */
+	/**
+	 * Re-attaches the extension that `displayName` hides for markdown notes.
+	 *
+	 * A dot in what was typed says nothing about an extension: "v1.0 plan" and
+	 * "2026.12.26" are names. Only a typed ".md" is taken as the extension.
+	 */
 	private toFileName(file: TAbstractFile, value: string): string {
 		const trimmed = value.trim();
 		if (!trimmed) return "";
-		if (file instanceof TFile && file.extension === "md" && !trimmed.includes(".")) {
+		if (file instanceof TFile && file.extension === "md" && !/\.md$/i.test(trimmed)) {
 			return `${trimmed}.md`;
 		}
 		return trimmed;
