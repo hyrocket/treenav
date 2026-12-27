@@ -49,8 +49,6 @@ export class TreeNavSettingTab extends PluginSettingTab {
 			if (rerender) this.plugin.refreshViews();
 		};
 
-		new Setting(containerEl).setName("General").setHeading();
-
 		new Setting(containerEl)
 			.setName("Open folder note when clicking a folder")
 			.setDesc("Clicking a folder name opens its folder note instead of only expanding it.")

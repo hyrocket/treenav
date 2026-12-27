@@ -281,7 +281,6 @@ function describe(error: unknown): string {
 function osPathOf(file: File): string | null {
 	if (!Platform.isDesktopApp) return null;
 	try {
-		// eslint-disable-next-line @typescript-eslint/no-var-requires
 		const { webUtils } = require("electron") as { webUtils?: { getPathForFile(file: File): string } };
 		const path = webUtils?.getPathForFile(file);
 		if (path) return path;
